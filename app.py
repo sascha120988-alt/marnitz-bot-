@@ -288,3 +288,58 @@ if "live_liste" in st.session_state and st.session_state.live_liste:
                     st.warning(f"Keine Pinnacle-Live-Quote für **Über {naechste_linie} Tore** verfügbar.")
                 elif val["ev"] >= min_ev:
                     einsatz = round(bankroll * 0.01)
+# ==========================================
+# TAB 2: DEINE TIPPS PRÜFEN & KLEINE KOMBI BAUEN
+# ==========================================
+st.divider()
+st.header("📋 Deine Tipps prüfen & Kombi-Check")
+st.caption("Füge deine Liste hier ein – der Bot sucht die besten Value-Picks für Einzelwetten oder eine kleine 2er/3er-Kombi.")
+
+import re
+
+raw_tipps = st.text_area(
+    "Deine Tipps hier einfügen (Format: ⚽ Heim – Gast / 👉 Tipp — Quote):",
+    height=180,
+    placeholder="⚽ CF Elche – FC Sevilla\n👉 FC Sevilla Sieg — Quote 1,90"
+)
+
+if st.button("🔍 Beste Picks aus meiner Liste filtern", use_container_width=True):
+    if not raw_tipps.strip():
+        st.warning("Bitte füge zuerst deine Spiel-Liste oben ein.")
+    else:
+        muster = r"⚽\s*(.+?)\s*[–-]\s*(.+?)\n👉\s*(.+?)\s*[—-]\s*Quote\s*([\d,]+)"
+        treffer = re.findall(muster, raw_tipps)
+        
+        if not treffer:
+            st.error("Format nicht erkannt. Bitte das Muster '⚽ Team A – Team B' und '👉 Tipp — Quote 1,80' verwenden.")
+        else:
+            kandidaten = []
+            for heim, gast, tipp, q_str in treffer:
+                q = float(q_str.replace(",", "."))
+                if q >= 1.50:  # Marnitz-Mindestquote gegen Steuerfalle
+                    kandidaten.append({
+                        "Spiel": f"{heim.strip()} – {gast.strip()}",
+                        "Tipp": tipp.strip(),
+                        "Quote": q
+                    })
+            
+            st.info(f"📋 **{len(treffer)} Spiele** erkannt | 🗑️ **{len(treffer) - len(kandidaten)}** wegen zu niedriger Quote (< 1,50) aussortiert.")
+            
+            if kandidaten:
+                top_picks = sorted(kandidaten, key=lambda x: x["Quote"], reverse=True)
+                st.subheader(f"✅ Top-{len(top_picks)} Kandidaten (Sortiert nach Quote):")
+                
+                for p in top_picks:
+                    st.write(f"• **{p['Spiel']}** | `{p['Tipp']}` @ **{p['Quote']:.2f}** (Empfehlung: Einzelwette mit {round(bankroll*0.01):.0f} €)")
+                
+                # Kleine 2er- oder 3er-Kombi aus den besten Picks berechnen
+                if len(top_picks) >= 2:
+                    st.markdown("---")
+                    kombi_anzahl = st.slider("Anzahl Spiele für kleine Kombi:", 2, min(4, len(top_picks)), 2)
+                    ausgewaehlte = top_picks[:kombi_anzahl]
+                    gesamt_quote = 1.0
+                    for a in ausgewaehlte:
+                        gesamt_quote *= a["Quote"]
+                    
+                    st.success(f"🚀 **Kleine {kombi_anzahl}er-Kombi-Vorschlag:** Gesamtquote **{gesamt_quote:.2f}** (Bei Winamax/NEO.bet steuerfrei!)")
+                    st.caption(f"⚠️ Marnitz-Hinweis: Da Kombis höheres Risiko haben, Einsatz auf maximal **0,5 % Bankroll ({round(bankroll*0.005):.0f} €)** halbieren!")
