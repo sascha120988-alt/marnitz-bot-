@@ -3,11 +3,14 @@ import requests
 import plotly.graph_objects as go
 import pandas as pd
 import re
+import easyocr
+import numpy as np
+from PIL import Image
 from difflib import SequenceMatcher
 
 st.set_page_config(page_title="Overlyzer x Marnitz Pro", page_icon="🔥", layout="centered")
 st.title("🔥 Overlyzer x Marnitz Pro")
-st.caption("Auto-Live-Radar (60s), Pinnacle-Value-Check & Tipps-Kombi-Filter")
+st.caption("Auto-Live-Radar (60s), Pinnacle-Value-Check & Smart-Kombi-Generator (Text & Foto)")
 
 if "spiel_historie" not in st.session_state:
     st.session_state.spiel_historie = {}
@@ -60,6 +63,10 @@ with st.expander("⚙️ API-Keys, Value-Ligen & Bankroll", expanded=True):
 
 API_FOOTBALL_BASE = "https://v3.football." + "api-sports.io"
 ODDS_API_URL = "https://api." + "the-odds-api.com" + "/v4/sports/soccer/odds/"
+
+@st.cache_resource
+def lade_ocr_reader():
+    return easyocr.Reader(["de"], gpu=False)
 
 def berechne_delta_druck(fid, stats_liste, minute):
     if not minute or minute <= 0:
@@ -338,10 +345,88 @@ else:
     st.download_button(label="💾 Statistik sichern (CSV)", data=csv_export, file_name="overlyzer_marnitz_langzeit.csv", mime="text/csv", use_container_width=True)
 
 st.divider()
-st.header("📋 Deine Tipps prüfen & Kombi-Check")
-raw_tipps = st.text_area("Deine Tipps hier einfügen (Format: ⚽ Heim – Gast / 👉 Tipp — Quote):", height=160)
+st.header("🎯 Marnitz Smart-Kombi-Generator (Text & Foto)")
+st.caption("Füge eine Text-Liste ein oder lade einen Wettschein-Screenshot hoch (Quote 1,45 – 1,98).")
 
-if st.button("🔍 Beste Picks aus meiner Liste filtern", use_container_width=True):
+def bewerte_kombi_kandidat(heim, gast, tipp_text, liste_quote, odds_api_key):
+    t_low = tipp_text.lower()
+    markt = None
+    ziel_ausgang = None
+
+    if "sieg" in t_low:
+        markt = "h2h"
+        team_name = t_low.replace("sieg", "").strip()
+        ziel_ausgang = "1" if SequenceMatcher(None, heim.lower(), team_name).ratio() > SequenceMatcher(None, gast.lower(), team_name).ratio() else "2"
+    elif "über 2,5" in t_low or "über 2.5" in t_low:
+        markt = "totals"
+        ziel_ausgang = "Over_2.5"
+    elif "über 1,5" in t_low or "über 1.5" in t_low:
+        markt = "totals"
+        ziel_ausgang = "Over_1.5"
+
+    beste_q = liste_quote
+    bester_bookie = "Liste / Schein"
+    echte_wahrscheinlichkeit = (1 / liste_quote) * 0.95
+
+    if odds_api_key and markt:
+        params = {"apiKey": odds_api_key, "regions": "eu,uk,fr", "markets": markt, "oddsFormat": "decimal"}
+        resp = requests.get(ODDS_API_URL, params=params)
+        if resp.status_code == 200:
+            bestes_match = None
+            best_score = 0.0
+            for s in resp.json():
+                sc = (SequenceMatcher(None, heim.lower(), s["home_team"].lower()).ratio() +
+                      SequenceMatcher(None, gast.lower(), s["away_team"].lower()).ratio()) / 2
+                if sc > best_score and sc > 0.55:
+                    best_score = sc
+                    bestes_match = s
+
+            if bestes_match:
+                pin_quoten = {}
+                for bookie in bestes_match["bookmakers"]:
+                    b_title = bookie["title"]
+                    is_pin = (bookie["key"] == "pinnacle")
+                    if not is_pin and meine_buchmacher:
+                        if not any(m.lower() in b_title.lower() for m in meine_buchmacher):
+                            continue
+
+                    for m in bookie["markets"]:
+                        if m["key"] == "h2h" and markt == "h2h":
+                            q_d = {("1" if o["name"] == bestes_match["home_team"] else ("2" if o["name"] == bestes_match["away_team"] else "X")): o["price"] for o in m["outcomes"]}
+                            if is_pin:
+                                pin_quoten = q_d
+                            elif ziel_ausgang in q_d and q_d[ziel_ausgang] > beste_q:
+                                beste_q = q_d[ziel_ausgang]
+                                bester_bookie = b_title
+                        elif m["key"] == "totals" and markt == "totals":
+                            punkt = 2.5 if "2.5" in ziel_ausgang else 1.5
+                            for o in m["outcomes"]:
+                                if o.get("point") == punkt:
+                                    if is_pin:
+                                        pin_quoten[o["name"]] = o["price"]
+                                    elif o["name"] == "Over" and o["price"] > beste_q:
+                                        beste_q = o["price"]
+                                        bester_bookie = b_title
+
+                if pin_quoten:
+                    summe = sum(1 / q for q in pin_quoten.values() if q > 0)
+                    key_l = "Over" if markt == "totals" else ziel_ausgang
+                    if key_l in pin_quoten and summe > 0:
+                        echte_wahrscheinlichkeit = (1 / pin_quoten[key_l]) / summe
+
+    ev_score = echte_wahrscheinlichkeit * beste_q
+    return {
+        "Spiel": f"{heim} – {gast}",
+        "Tipp": tipp_text,
+        "Bookie": bester_bookie,
+        "Quote": round(beste_q, 2),
+        "Wahrsch": round(echte_wahrscheinlichkeit * 100, 1),
+        "EV": round(ev_score, 3)
+    }
+
+raw_tipps = st.text_area("1️⃣ Option A: Text-Liste einfügen (Format: ⚽ Heim – Gast / 👉 Tipp — Quote):", height=140)
+
+if st.button("✨ Kombi aus Text-Liste bauen", use_container_width=True):
     if not raw_tipps.strip():
         st.warning("Bitte füge zuerst deine Spiel-Liste oben ein.")
     else:
@@ -350,15 +435,93 @@ if st.button("🔍 Beste Picks aus meiner Liste filtern", use_container_width=Tr
         if not treffer:
             st.error("Format nicht erkannt. Bitte '⚽ Team A – Team B' und '👉 Tipp — Quote 1,80' verwenden.")
         else:
-            kandidaten = [{"Spiel": f"{h.strip()} – {g.strip()}", "Tipp": t.strip(), "Quote": float(q.replace(",", "."))} for h, g, t, q in treffer if float(q.replace(",", ".")) >= 1.50]
-            st.info(f"📋 **{len(treffer)} Spiele** erkannt | 🗑️ **{len(treffer) - len(kandidaten)}** unter 1,50 aussortiert.")
-            if kandidaten:
-                top_picks = sorted(kandidaten, key=lambda x: x["Quote"], reverse=True)
-                for p in top_picks:
-                    st.write(f"• **{p['Spiel']}** | `{p['Tipp']}` @ **{p['Quote']:.2f}** (Einzelwette: {round(bankroll*0.01):.0f} €)")
-                if len(top_picks) >= 2:
-                    kombi_anzahl = st.slider("Spiele für kleine Kombi:", 2, min(4, len(top_picks)), 2)
-                    gesamt_q = 1.0
-                    for a in top_picks[:kombi_anzahl]:
-                        gesamt_q *= a["Quote"]
-                    st.success(f"🚀 **Kleine {kombi_anzahl}er-Kombi:** Gesamtquote **{gesamt_q:.2f}** (Bei Winamax/NEO.bet steuerfrei! Einsatz max. 0,5% = {round(bankroll*0.005):.0f} €)")
+            kandidaten = []
+            with st.spinner("Prüfe Text-Liste & berechne Wahrscheinlichkeiten..."):
+                for h, g, t, q_str in treffer:
+                    q_val = float(q_str.replace(",", "."))
+                    if 1.45 <= q_val <= 1.98:
+                        daten = bewerte_kombi_kandidat(h.strip(), g.strip(), t.strip(), q_val, odds_key)
+                        if daten["Wahrsch"] >= 48.0:
+                            kandidaten.append(daten)
+      hochgeladenes_bild = st.file_uploader("2️⃣ Option B: Wettschein-Screenshot hochladen:", type=["png", "jpg", "jpeg"])
+
+if hochgeladenes_bild is not None:
+    bild = Image.open(hochgeladenes_bild)
+    st.image(bild, caption="Hochgeladener Schein", use_container_width=True)
+    
+    if st.button("📸 Screenshot auslesen & Kombi bauen", use_container_width=True, type="primary"):
+        with st.spinner("Lese Spiele und Quoten aus dem Bild aus..."):
+            reader = lade_ocr_reader()
+            erkannte_zeilen = reader.readtext(np.array(bild), detail=0)
+            
+            bild_kandidaten = []
+            for idx, zeile in enumerate(erkannte_zeilen):
+                q_match = re.fullmatch(r"([1-3],\d{2})", zeile.strip())
+                if q_match:
+                    quote = float(q_match.group(1).replace(",", "."))
+                    if 1.45 <= quote <= 1.98:
+                        kontext = " | ".join(erkannte_zeilen[max(0, idx-2):idx])
+                        bild_kandidaten.append({
+                            "Spiel": kontext[:48] if kontext else f"Spiel #{len(bild_kandidaten)+1}",
+                            "Tipp": "Aus Screenshot",
+                            "Bookie": "Winamax / Schein",
+                            "Quote": quote,
+                            "Wahrsch": round((1 / quote) * 95, 1),
+                            "EV": 1.00
+                        })
+            
+            if not bild_kandidaten:
+                st.warning("Keine Quoten im sicheren Korridor (1,45 – 1,98) auf dem Bild gefunden (zu viele Mini-Quoten < 1,45!).")
+            else:
+                st.session_state.kombi_bausteine = sorted(bild_kandidaten, key=lambda x: x["Wahrsch"], reverse=True)
+                st.success(f"✅ {len(bild_kandidaten)} spielbare Quoten (1,45 – 1,98) aus dem Bild gefiltert!")
+
+if "kombi_bausteine" in st.session_state:
+    bausteine = st.session_state.kombi_bausteine
+    if len(bausteine) < 2:
+        st.warning("Weniger als 2 Spiele im sicheren Korridor (Quote 1,45 – 1,98) gefunden.")
+    else:
+        st.subheader("🏆 Deine Kombi-Vorschläge (Steuerfrei bei Winamax / NEO.bet)")
+        
+        k2 = bausteine[:2]
+        q2 = round(k2[0]["Quote"] * k2[1]["Quote"], 2)
+        p2 = round((k2[0]["Wahrsch"] / 100) * (k2[1]["Wahrsch"] / 100) * 100, 1)
+        einsatz_2er = max(1, round(bankroll * 0.01))
+        
+        with st.container(border=True):
+            st.markdown(f"### 🥈 Solide 2er-Kombi — Quote: **{q2:.2f}**")
+            for idx, item in enumerate(k2, 1):
+                st.write(f"{idx}. **{item['Spiel']}** | `{item['Tipp']}` @ **{item['Quote']:.2f}** *({item['Wahrsch']}% | {item['Bookie']})*")
+            st.success(f"📊 Trefferchance: **{p2}%** | Einsatz (1%): **{einsatz_2er} €** -> Gewinn: **{round(einsatz_2er * q2, 2)} €**")
+
+        if len(bausteine) >= 3:
+            k3 = bausteine[:3]
+            q3 = round(k3[0]["Quote"] * k3[1]["Quote"] * k3[2]["Quote"], 2)
+            p3 = round((k3[0]["Wahrsch"] / 100) * (k3[1]["Wahrsch"] / 100) * (k3[2]["Wahrsch"] / 100) * 100, 1)
+            einsatz_3er = max(1, round(bankroll * 0.005))
+            
+            with st.container(border=True):
+                st.markdown(f"### 🥇 Boost 3er-Kombi — Quote: **{q3:.2f}**")
+                for idx, item in enumerate(k3, 1):
+                    st.write(f"{idx}. **{item['Spiel']}** | `{item['Tipp']}` @ **{item['Quote']:.2f}** *({item['Wahrsch']}%)*")
+                st.info(f"📊 Trefferchance: **{p3}%** | Einsatz (0,5%): **{einsatz_3er} €** -> Gewinn: **{round(einsatz_3er * q3, 2)} €**")
+
+        if len(bausteine) >= 4:
+            anzahl_gross = min(5, len(bausteine))
+            k_gross = bausteine[:anzahl_gross]
+            q_gross = 1.0
+            p_gross = 1.0
+            for item in k_gross:
+                q_gross *= item["Quote"]
+                p_gross *= (item["Wahrsch"] / 100)
+            
+            q_gross = round(q_gross, 2)
+            p_gross = round(p_gross * 100, 1)
+            einsatz_gross = max(1, round(bankroll * 0.0025))
+            
+            with st.container(border=True):
+                st.markdown(f"### 🚀 Große {anzahl_gross}er-Kombi — Quote: **{q_gross:.2f}**")
+                for idx, item in enumerate(k_gross, 1):
+                    st.write(f"{idx}. **{item['Spiel']}** | `{item['Tipp']}` @ **{item['Quote']:.2f}** *({item['Wahrsch']}%)*")
+                st.warning(f"📊 Trefferchance: **{p_gross}%** | Einsatz (0,25%): **{einsatz_gross} €** -> Gewinn: **{round(einsatz_gross * q_gross, 2)} €**")
+      st.session_state.kombi_bausteine = sorted(kandidaten, key=lambda x: (x["EV"], x["Wahrsch"]), reverse=True)
