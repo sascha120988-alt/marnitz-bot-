@@ -1,3 +1,4 @@
+# --- BLOCK 1 START ---
 import streamlit as st
 import requests
 import plotly.graph_objects as go
@@ -104,6 +105,8 @@ def hole_spiel_details(fixture_id, api_key):
     stats = requests.get(f"{API_FOOTBALL_BASE}/fixtures/statistics", headers=headers, params={"fixture": fixture_id}).json().get("response", [])
     events = requests.get(f"{API_FOOTBALL_BASE}/fixtures/events", headers=headers, params={"fixture": fixture_id}).json().get("response", [])
     return stats, events
+# --- BLOCK 1 ENDE ---
+# --- BLOCK 2 START ---
 def pruefe_pinnacle_tor_value(heim, gast, naechste_linie, odds_api_key):
     if not odds_api_key:
         return None
@@ -307,6 +310,8 @@ def live_radar_bereich():
             st.info(f"❌ **Kein Value:** Beste Quote bei {val['bookie']} ({val['quote']:.2f}) unter fairem Wert ({val['faire_quote']:.2f}).")
 
 live_radar_bereich()
+# --- BLOCK 2 ENDE ---
+# --- BLOCK 3 START ---
 st.divider()
 st.subheader("📈 Langzeit-Statistik & Trefferquote")
 
@@ -443,7 +448,10 @@ if st.button("✨ Kombi aus Text-Liste bauen", use_container_width=True):
                         daten = bewerte_kombi_kandidat(h.strip(), g.strip(), t.strip(), q_val, odds_key)
                         if daten["Wahrsch"] >= 48.0:
                             kandidaten.append(daten)
-      hochgeladenes_bild = st.file_uploader("2️⃣ Option B: Wettschein-Screenshot hochladen:", type=["png", "jpg", "jpeg"])
+            st.session_state.kombi_bausteine = sorted(kandidaten, key=lambda x: (x["EV"], x["Wahrsch"]), reverse=True)
+# --- BLOCK 3 ENDE ---
+# --- BLOCK 4 START ---
+hochgeladenes_bild = st.file_uploader("2️⃣ Option B: Wettschein-Screenshot hochladen:", type=["png", "jpg", "jpeg"])
 
 if hochgeladenes_bild is not None:
     bild = Image.open(hochgeladenes_bild)
@@ -524,4 +532,4 @@ if "kombi_bausteine" in st.session_state:
                 for idx, item in enumerate(k_gross, 1):
                     st.write(f"{idx}. **{item['Spiel']}** | `{item['Tipp']}` @ **{item['Quote']:.2f}** *({item['Wahrsch']}%)*")
                 st.warning(f"📊 Trefferchance: **{p_gross}%** | Einsatz (0,25%): **{einsatz_gross} €** -> Gewinn: **{round(einsatz_gross * q_gross, 2)} €**")
-      st.session_state.kombi_bausteine = sorted(kandidaten, key=lambda x: (x["EV"], x["Wahrsch"]), reverse=True)
+# --- BLOCK 4 ENDE ---
