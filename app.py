@@ -44,7 +44,7 @@ with st.expander("⚙️ API-Keys, Value-Ligen & Bankroll", expanded=True):
     min_ev = col_s3.number_input("Min. EV", min_value=1.00, max_value=1.15, value=1.02, step=0.01)
 
     col_f1, col_f2 = st.columns(2)
-    nur_schlussphase = col_f1.checkbox("Nur 60.–83. Minute", value=False)
+    nur_schlussphase = col_f1.checkbox("Nur 60.–83. Minute", value=True)
     nur_knapp = col_f2.checkbox("Nur knappe Spiele (Max. 1 Tor Diff.)", value=True)
 
     meine_buchmacher = st.multiselect(
@@ -300,7 +300,6 @@ def live_radar_bereich():
             st.info(f"❌ **Kein Value:** Beste Quote bei {val['bookie']} ({val['quote']:.2f}) unter fairem Wert ({val['faire_quote']:.2f}).")
 
 live_radar_bereich()
-
 st.divider()
 st.subheader("📈 Langzeit-Statistik & Trefferquote")
 
@@ -312,3 +311,54 @@ if upload_csv is not None and not st.session_state.alarm_log:
     st.success("Alte Statistik geladen!")
 
 if not st.session_state.alarm_log:
+    st.caption("Noch keine Alarme erfasst.")
+else:
+    df_log = pd.DataFrame(list(st.session_state.alarm_log.values()))
+    abgeschlossen = df_log[df_log["Status"] != "⏳ Läuft"]
+    treffer = df_log[df_log["Status"] == "✅ TOR GEFALLEN"]
+
+    anzahl_fertig = len(abgeschlossen)
+    anzahl_treffer = len(treffer)
+    trefferquote = (anzahl_treffer / anzahl_fertig * 100) if anzahl_fertig > 0 else 0.0
+
+    einsatz_pro_wette = round(bankroll * 0.01)
+    gewinn_summe = sum((row["Eff. Quote"] - 1) * einsatz_pro_wette for _, row in treffer.iterrows())
+    verlust_summe = (anzahl_fertig - anzahl_treffer) * einsatz_pro_wette
+    netto_bilanz = gewinn_summe - verlust_summe
+
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Treffer / Fertig", f"{anzahl_treffer} / {anzahl_fertig}", f"{len(df_log) - anzahl_fertig} laufen")
+    m2.metric("Trefferquote", f"{trefferquote:.1f}%", "Marnitz-Benchmark")
+    m3.metric("Netto-Bilanz (1%)", f"{netto_bilanz:+.2f} €")
+
+    anzeige_df = df_log.drop(columns=["Tore_bei_Alarm"], errors="ignore")
+    st.dataframe(anzeige_df, use_container_width=True)
+
+    csv_export = df_log.to_csv(index=False).encode("utf-8")
+    st.download_button(label="💾 Statistik sichern (CSV)", data=csv_export, file_name="overlyzer_marnitz_langzeit.csv", mime="text/csv", use_container_width=True)
+
+st.divider()
+st.header("📋 Deine Tipps prüfen & Kombi-Check")
+raw_tipps = st.text_area("Deine Tipps hier einfügen (Format: ⚽ Heim – Gast / 👉 Tipp — Quote):", height=160)
+
+if st.button("🔍 Beste Picks aus meiner Liste filtern", use_container_width=True):
+    if not raw_tipps.strip():
+        st.warning("Bitte füge zuerst deine Spiel-Liste oben ein.")
+    else:
+        muster = r"⚽\s*(.+?)\s*[–-]\s*(.+?)\n👉\s*(.+?)\s*[—-]\s*Quote\s*([\d,]+)"
+        treffer = re.findall(muster, raw_tipps)
+        if not treffer:
+            st.error("Format nicht erkannt. Bitte '⚽ Team A – Team B' und '👉 Tipp — Quote 1,80' verwenden.")
+        else:
+            kandidaten = [{"Spiel": f"{h.strip()} – {g.strip()}", "Tipp": t.strip(), "Quote": float(q.replace(",", "."))} for h, g, t, q in treffer if float(q.replace(",", ".")) >= 1.50]
+            st.info(f"📋 **{len(treffer)} Spiele** erkannt | 🗑️ **{len(treffer) - len(kandidaten)}** unter 1,50 aussortiert.")
+            if kandidaten:
+                top_picks = sorted(kandidaten, key=lambda x: x["Quote"], reverse=True)
+                for p in top_picks:
+                    st.write(f"• **{p['Spiel']}** | `{p['Tipp']}` @ **{p['Quote']:.2f}** (Einzelwette: {round(bankroll*0.01):.0f} €)")
+                if len(top_picks) >= 2:
+                    kombi_anzahl = st.slider("Spiele für kleine Kombi:", 2, min(4, len(top_picks)), 2)
+                    gesamt_q = 1.0
+                    for a in top_picks[:kombi_anzahl]:
+                        gesamt_q *= a["Quote"]
+                    st.success(f"🚀 **Kleine {kombi_anzahl}er-Kombi:** Gesamtquote **{gesamt_q:.2f}** (Bei Winamax/NEO.bet steuerfrei! Einsatz max. 0,5% = {round(bankroll*0.005):.0f} €)")
