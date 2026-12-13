@@ -9,16 +9,13 @@ import numpy as np
 from PIL import Image
 from difflib import SequenceMatcher
 
-st.set_page_config(page_title="Overlyzer x Marnitz Pro", page_icon="🔥", layout="centered")
-st.title("🔥 Overlyzer x Marnitz Pro")
-st.caption("Auto-Live-Radar (60s), Pinnacle-Value-Check & Smart-Kombi-Generator (Text & Foto)")
+st.set_page_config(page_title="Marnitz Ultimate Suite", page_icon="🏆", layout="centered")
+st.title("🏆 Marnitz Ultimate Suite")
+st.caption("Pinnacle-Benchmark • Smart Money (Steam Moves) • Overlyzer-Radar • CLV-Logbuch")
 
-if "spiel_historie" not in st.session_state:
-    st.session_state.spiel_historie = {}
-if "letzte_rohdaten" not in st.session_state:
-    st.session_state.letzte_rohdaten = {}
-if "alarm_log" not in st.session_state:
-    st.session_state.alarm_log = {}
+for key_name in ["spiel_historie", "letzte_rohdaten", "alarm_log", "pinnacle_historie"]:
+    if key_name not in st.session_state:
+        st.session_state[key_name] = {}
 
 with st.expander("⚙️ API-Keys, Value-Ligen & Bankroll", expanded=True):
     col_k1, col_k2 = st.columns(2)
@@ -68,6 +65,19 @@ ODDS_API_URL = "https://api." + "the-odds-api.com" + "/v4/sports/soccer/odds/"
 @st.cache_resource
 def lade_ocr_reader():
     return easyocr.Reader(["de"], gpu=False)
+
+def pruefe_smart_money(markt_key, aktuelle_faire_quote):
+    """Erkennt plötzliche Quotenstürze (Steam Moves) bei Pinnacle."""
+    steam = False
+    drop_pct = 0.0
+    if markt_key in st.session_state.pinnacle_historie:
+        vorher_quote = st.session_state.pinnacle_historie[markt_key]
+        if vorher_quote > aktuelle_faire_quote:
+            drop_pct = round(((vorher_quote - aktuelle_faire_quote) / vorher_quote) * 100, 1)
+            if drop_pct >= 3.5:
+                steam = True
+    st.session_state.pinnacle_historie[markt_key] = aktuelle_faire_quote
+    return steam, drop_pct
 
 def berechne_delta_druck(fid, stats_liste, minute):
     if not minute or minute <= 0:
@@ -160,16 +170,20 @@ def pruefe_pinnacle_tor_value(heim, gast, naechste_linie, odds_api_key):
 
     summe = (1 / pinnacle_linie["Over"]) + (1 / pinnacle_linie["Under"])
     faire_p = (1 / pinnacle_linie["Over"]) / summe
+    faire_q = round(1 / faire_p, 2)
     eff_q = beste_quote if ist_steuerfrei else beste_quote * (1 - 0.053)
     ev = faire_p * eff_q
+    steam, drop_pct = pruefe_smart_money(f"live_{heim}_{gast}_{naechste_linie}", faire_q)
 
     return {
         "bookie": bester_bookie,
         "quote": beste_quote,
         "eff_quote": round(eff_q, 2),
         "steuerfrei": ist_steuerfrei,
-        "faire_quote": round(1 / faire_p, 2),
-        "ev": round(ev, 3)
+        "faire_quote": faire_q,
+        "ev": round(ev, 3),
+        "steam": steam,
+        "drop": drop_pct
     }
 
 col_b1, col_b2 = st.columns([2, 1])
@@ -296,6 +310,7 @@ def live_radar_bereich():
                 "Tore_bei_Alarm": gesamt_tore,
                 "Tipp": f"Über {naechste_linie}",
                 "Eff. Quote": val["eff_quote"] if val else 1.70,
+                "Faire Schlussquote": val["faire_quote"] if val else 1.65,
                 "Value": f"EV {val['ev']}" if val else "Nur Druck",
                 "Aktuell": f"{tore_h}:{tore_g} ({minute}')",
                 "Status": "⏳ Läuft"
@@ -303,17 +318,18 @@ def live_radar_bereich():
 
         if not val:
             st.warning(f"Keine Pinnacle-Live-Quote für **Über {naechste_linie} Tore** verfügbar.")
-        elif val["ev"] >= min_ev:
-            einsatz = round(bankroll * 0.01)
-            st.success(f"✅ **MARNITZ-FREIGABE:** Spiele **Über {naechste_linie}** bei **{val['bookie']}** @ **{val['quote']:.2f}** (Fair: {val['faire_quote']:.2f} | EV: {val['ev']}) -> Einsatz: **{einsatz:.2f} €**")
         else:
-            st.info(f"❌ **Kein Value:** Beste Quote bei {val['bookie']} ({val['quote']:.2f}) unter fairem Wert ({val['faire_quote']:.2f}).")
+            if val["steam"]:
+                st.warning(f"🐋 **SMART MONEY ALERT:** Großes Kapital bewegt den Markt! Pinnacle-Quote ist um **{val['drop']}%** gefallen!")
+            if val["ev"] >= min_ev:
+                einsatz = round(bankroll * 0.01)
+                st.success(f"✅ **MARNITZ-FREIGABE:** Spiele **Über {naechste_linie}** bei **{val['bookie']}** @ **{val['quote']:.2f}** (Fair: {val['faire_quote']:.2f} | EV: {val['ev']}) -> Einsatz: **{einsatz:.2f} €**")
+            else:
+                st.info(f"❌ **Kein Value:** Beste Quote bei {val['bookie']} ({val['quote']:.2f}) unter fairem Wert ({val['faire_quote']:.2f}).")
 
-live_radar_bereich()
-# --- BLOCK 2 ENDE ---
 # --- BLOCK 3 START ---
 st.divider()
-st.subheader("📈 Langzeit-Statistik & Trefferquote")
+st.subheader("📈 Marnitz CLV- & Langzeit-Statistik")
 
 upload_csv = st.file_uploader("📂 Vorheriges Logbuch hochladen:", type=["csv"])
 if upload_csv is not None and not st.session_state.alarm_log:
@@ -333,13 +349,19 @@ else:
     anzahl_treffer = len(treffer)
     trefferquote = (anzahl_treffer / anzahl_fertig * 100) if anzahl_fertig > 0 else 0.0
 
+    if "Faire Schlussquote" in df_log.columns:
+        clv_werte = ((df_log["Eff. Quote"] / df_log["Faire Schlussquote"]) - 1) * 100
+        avg_clv = round(clv_werte.mean(), 2)
+    else:
+        avg_clv = 0.0
+
     einsatz_pro_wette = round(bankroll * 0.01)
     gewinn_summe = sum((row["Eff. Quote"] - 1) * einsatz_pro_wette for _, row in treffer.iterrows())
     verlust_summe = (anzahl_fertig - anzahl_treffer) * einsatz_pro_wette
     netto_bilanz = gewinn_summe - verlust_summe
 
     m1, m2, m3 = st.columns(3)
-    m1.metric("Treffer / Fertig", f"{anzahl_treffer} / {anzahl_fertig}", f"{len(df_log) - anzahl_fertig} laufen")
+    m1.metric("Treffer / Fertig", f"{anzahl_treffer} / {anzahl_fertig}", f"Ø CLV: {avg_clv:+.1f}%")
     m2.metric("Trefferquote", f"{trefferquote:.1f}%", "Marnitz-Benchmark")
     m3.metric("Netto-Bilanz (1%)", f"{netto_bilanz:+.2f} €")
 
@@ -347,11 +369,11 @@ else:
     st.dataframe(anzeige_df, use_container_width=True)
 
     csv_export = df_log.to_csv(index=False).encode("utf-8")
-    st.download_button(label="💾 Statistik sichern (CSV)", data=csv_export, file_name="overlyzer_marnitz_langzeit.csv", mime="text/csv", use_container_width=True)
+    st.download_button(label="💾 CLV-Statistik sichern (CSV)", data=csv_export, file_name="marnitz_clv_langzeit.csv", mime="text/csv", use_container_width=True)
 
 st.divider()
 st.header("🎯 Marnitz Smart-Kombi-Generator (Text & Foto)")
-st.caption("Füge eine Text-Liste ein oder lade einen Wettschein-Screenshot hoch (Quote 1,45 – 1,98).")
+st.caption("Prüft deine Liste/Screenshots auf Pinnacle-Wahrscheinlichkeit & Smart-Money-Drops (Quote 1,45 – 1,98).")
 
 def bewerte_kombi_kandidat(heim, gast, tipp_text, liste_quote, odds_api_key):
     t_low = tipp_text.lower()
@@ -372,6 +394,8 @@ def bewerte_kombi_kandidat(heim, gast, tipp_text, liste_quote, odds_api_key):
     beste_q = liste_quote
     bester_bookie = "Liste / Schein"
     echte_wahrscheinlichkeit = (1 / liste_quote) * 0.95
+    steam = False
+    drop_pct = 0.0
 
     if odds_api_key and markt:
         params = {"apiKey": odds_api_key, "regions": "eu,uk,fr", "markets": markt, "oddsFormat": "decimal"}
@@ -418,15 +442,18 @@ def bewerte_kombi_kandidat(heim, gast, tipp_text, liste_quote, odds_api_key):
                     key_l = "Over" if markt == "totals" else ziel_ausgang
                     if key_l in pin_quoten and summe > 0:
                         echte_wahrscheinlichkeit = (1 / pin_quoten[key_l]) / summe
+                        faire_q = round(1 / echte_wahrscheinlichkeit, 2)
+                        steam, drop_pct = pruefe_smart_money(f"pre_{heim}_{gast}_{key_l}", faire_q)
 
-    ev_score = echte_wahrscheinlichkeit * beste_q
+    ev_score = (echte_wahrscheinlichkeit * beste_q) + (0.05 if steam else 0.0)
     return {
         "Spiel": f"{heim} – {gast}",
         "Tipp": tipp_text,
         "Bookie": bester_bookie,
         "Quote": round(beste_q, 2),
         "Wahrsch": round(echte_wahrscheinlichkeit * 100, 1),
-        "EV": round(ev_score, 3)
+        "EV": round(ev_score, 3),
+        "Steam": f"🐋 -{drop_pct}%" if steam else ""
     }
 
 raw_tipps = st.text_area("1️⃣ Option A: Text-Liste einfügen (Format: ⚽ Heim – Gast / 👉 Tipp — Quote):", height=140)
@@ -441,7 +468,7 @@ if st.button("✨ Kombi aus Text-Liste bauen", use_container_width=True):
             st.error("Format nicht erkannt. Bitte '⚽ Team A – Team B' und '👉 Tipp — Quote 1,80' verwenden.")
         else:
             kandidaten = []
-            with st.spinner("Prüfe Text-Liste & berechne Wahrscheinlichkeiten..."):
+            with st.spinner("Prüfe Text-Liste, Pinnacle-Wahrscheinlichkeiten & Smart Money..."):
                 for h, g, t, q_str in treffer:
                     q_val = float(q_str.replace(",", "."))
                     if 1.45 <= q_val <= 1.98:
@@ -475,7 +502,8 @@ if hochgeladenes_bild is not None:
                             "Bookie": "Winamax / Schein",
                             "Quote": quote,
                             "Wahrsch": round((1 / quote) * 95, 1),
-                            "EV": 1.00
+                            "EV": 1.00,
+                            "Steam": ""
                         })
             
             if not bild_kandidaten:
@@ -499,7 +527,7 @@ if "kombi_bausteine" in st.session_state:
         with st.container(border=True):
             st.markdown(f"### 🥈 Solide 2er-Kombi — Quote: **{q2:.2f}**")
             for idx, item in enumerate(k2, 1):
-                st.write(f"{idx}. **{item['Spiel']}** | `{item['Tipp']}` @ **{item['Quote']:.2f}** *({item['Wahrsch']}% | {item['Bookie']})*")
+                st.write(f"{idx}. **{item['Spiel']}** | `{item['Tipp']}` @ **{item['Quote']:.2f}** *({item['Wahrsch']}% | {item['Bookie']})* {item.get('Steam', '')}")
             st.success(f"📊 Trefferchance: **{p2}%** | Einsatz (1%): **{einsatz_2er} €** -> Gewinn: **{round(einsatz_2er * q2, 2)} €**")
 
         if len(bausteine) >= 3:
@@ -511,7 +539,7 @@ if "kombi_bausteine" in st.session_state:
             with st.container(border=True):
                 st.markdown(f"### 🥇 Boost 3er-Kombi — Quote: **{q3:.2f}**")
                 for idx, item in enumerate(k3, 1):
-                    st.write(f"{idx}. **{item['Spiel']}** | `{item['Tipp']}` @ **{item['Quote']:.2f}** *({item['Wahrsch']}%)*")
+                    st.write(f"{idx}. **{item['Spiel']}** | `{item['Tipp']}` @ **{item['Quote']:.2f}** *({item['Wahrsch']}%)* {item.get('Steam', '')}")
                 st.info(f"📊 Trefferchance: **{p3}%** | Einsatz (0,5%): **{einsatz_3er} €** -> Gewinn: **{round(einsatz_3er * q3, 2)} €**")
 
         if len(bausteine) >= 4:
@@ -530,6 +558,6 @@ if "kombi_bausteine" in st.session_state:
             with st.container(border=True):
                 st.markdown(f"### 🚀 Große {anzahl_gross}er-Kombi — Quote: **{q_gross:.2f}**")
                 for idx, item in enumerate(k_gross, 1):
-                    st.write(f"{idx}. **{item['Spiel']}** | `{item['Tipp']}` @ **{item['Quote']:.2f}** *({item['Wahrsch']}%)*")
+                    st.write(f"{idx}. **{item['Spiel']}** | `{item['Tipp']}` @ **{item['Quote']:.2f}** *({item['Wahrsch']}%)* {item.get('Steam', '')}")
                 st.warning(f"📊 Trefferchance: **{p_gross}%** | Einsatz (0,25%): **{einsatz_gross} €** -> Gewinn: **{round(einsatz_gross * q_gross, 2)} €**")
 # --- BLOCK 4 ENDE ---
